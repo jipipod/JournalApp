@@ -1628,7 +1628,14 @@ async function syncIcloudEventsForCurrentDay(){
   document.getElementById('icloudStatus').textContent = 'synchronisation…';
   try{
     const data = await callIcloudFunction('get-events', { date: entry_date });
-    applyCalendarEventsToJournal(data.events || []);
+    // iCloud cherche par journée UTC : un rendez-vous de jeudi soir peut ressortir pour vendredi.
+    // On ne garde que ceux dont la date LOCALE est bien celle du jour affiché.
+    const dayEvents = (data.events || []).filter(ev => {
+      if(ev.allDay) return true;
+      const st = new Date(ev.startISO);
+      return !isNaN(st.getTime()) && isoKey(new Date(st.getFullYear(), st.getMonth(), st.getDate())) === entry_date;
+    });
+    applyCalendarEventsToJournal(dayEvents);
     document.getElementById('icloudStatus').textContent = 'synchronisé';
   }catch(err){
     console.error(err);
