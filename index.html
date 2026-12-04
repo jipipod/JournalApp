@@ -1481,6 +1481,20 @@ function applyCalendarEventsToJournal(events){
         changed = true;
       }
     });
+    // Remet les lignes commençant par une heure en ordre chronologique
+    // (les autres lignes gardent leur place)
+    const lines = el.value.split('\n');
+    const timeRe = /^\s*(\d{1,2})[:h](\d{2})(?!\d)/;
+    const slots = [], items = [];
+    lines.forEach((ln, i) => {
+      const m = ln.match(timeRe);
+      if(m){ slots.push(i); items.push({ ln, mins: parseInt(m[1],10)*60 + parseInt(m[2],10) }); }
+    });
+    items.sort((x, y) => x.mins - y.mins); // tri stable
+    const sorted = lines.slice();
+    slots.forEach((pos, k) => { sorted[pos] = items[k].ln; });
+    const newVal = sorted.join('\n');
+    if(newVal !== el.value){ el.value = newVal; changed = true; }
   });
   if(changed){
     scheduleSave();
