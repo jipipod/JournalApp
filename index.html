@@ -348,6 +348,21 @@
   .prog-week-top{ display:flex;justify-content:space-between;align-items:center;font-size:13px;font-weight:600; }
   .prog-badge{ font-size:11px;color:var(--accent);background:var(--accent-soft);border-radius:8px;padding:1px 6px;margin-left:6px;font-weight:600; }
 
+  .planrow{ display:flex;align-items:center;gap:10px;background:var(--paper-card);border:1px solid var(--rule);border-radius:10px;padding:10px 12px;margin-bottom:8px; }
+  .planrow.done{ opacity:0.55; }
+  .planrow.done .plantitle{ text-decoration:line-through;color:var(--ink-soft); }
+  .planbody{ flex:1;min-width:0; }
+  .plantitle{ font-size:15px;color:var(--ink);word-break:break-word; }
+  .plantime{ font-size:12px;color:var(--accent);font-weight:600;margin-right:6px; }
+  .plansrc{ font-size:11px;color:var(--ink-soft);margin-top:2px; }
+  .plandel{ border:none;background:none;color:var(--error);font-size:18px;cursor:pointer;flex:none; }
+  .planadd{ display:flex;gap:8px;margin-top:14px; }
+  .planadd input[type=text]{ flex:1;padding:10px 12px;border:1px solid var(--rule);border-radius:8px;font-size:15px;background:#fff;color:var(--ink);min-width:0; }
+  .planadd input[type=time]{ width:92px;padding:8px;border:1px solid var(--rule);border-radius:8px;font-size:14px;background:#fff;color:var(--ink); }
+  .planadd button{ padding:0 16px;border:none;border-radius:8px;background:var(--accent);color:#fff;font-weight:600;font-size:14px;cursor:pointer; }
+  .pickrow{ display:flex;align-items:center;gap:10px;border:1px solid var(--rule);border-radius:10px;padding:10px 12px;margin-bottom:8px;background:#fff;cursor:pointer; }
+  .pickrow.picked{ opacity:0.5;cursor:default; }
+
   /* ---------- Archives / recherche ---------- */
   .search-row{ display:flex;gap:8px;margin-top:14px; }
   .search-row input{
@@ -559,6 +574,34 @@
       <button class="archived-link" id="viewArchivedTasksBtn">Voir les tâches archivées…</button>
     </main>
   </section>
+  <section id="panel-journee" class="tabpanel">
+    <div class="topbar">
+      <div class="nav">
+        <button id="jrPrevBtn" aria-label="Jour précédent">‹</button>
+        <div style="text-align:center;">
+          <div class="navlabel" id="jrNavLabel">Aujourd'hui</div>
+        </div>
+        <button id="jrNextBtn" aria-label="Jour suivant">›</button>
+      </div>
+      <div style="display:flex;justify-content:flex-end;align-items:center;max-width:640px;margin:0 auto;">
+        <div class="status" id="jrStatus">&nbsp;</div>
+      </div>
+    </div>
+    <main>
+      <div class="datehead" id="jrDateHead" style="font-size:20px;"></div>
+      <div id="jrLockedBanner" class="locked-banner" style="display:none;">Journée archivée — lecture seule.</div>
+      <div id="jrList"></div>
+      <div class="empty-tasks" id="jrEmpty" style="display:none;">Rien de planifié pour cette journée.</div>
+      <div id="jrControls">
+        <div class="planadd">
+          <input type="text" id="jrNewTitle" placeholder="Ajouter une chose à faire…">
+          <input type="time" id="jrNewTime" aria-label="Heure (optionnelle)">
+          <button id="jrAddBtn">Ajouter</button>
+        </div>
+        <button class="manage-link" id="jrPickBtn" style="display:block;margin-top:10px;">+ Ajouter depuis mes tâches…</button>
+      </div>
+    </main>
+  </section>
   <section id="panel-horaire" class="tabpanel">
     <div class="topbar">
       <div class="nav">
@@ -613,6 +656,9 @@
   <button class="tabbtn" id="tab-taches" data-tab="taches">
     <span>Tâches</span><span class="dot"></span>
   </button>
+  <button class="tabbtn" id="tab-journee" data-tab="journee">
+    <span>Journée</span><span class="dot"></span>
+  </button>
   <button class="tabbtn" id="tab-horaire" data-tab="horaire">
     <span>Horaire</span><span class="dot"></span>
   </button>
@@ -628,6 +674,16 @@
     <h2>Tâches archivées</h2>
     <div id="archivedTasksList"></div>
     <div class="chat-empty" id="archivedTasksEmpty" style="display:none;">Aucune tâche archivée pour l'instant.</div>
+  </div>
+</div>
+
+<!-- Choisir des tâches pour la journée -->
+<div class="modal-overlay" id="jrPickOverlay" style="display:none;">
+  <div class="modal-sheet">
+    <button class="modal-close" id="jrPickClose">✕</button>
+    <h2>Ajouter depuis mes tâches</h2>
+    <div id="jrPickList"></div>
+    <div class="chat-empty" id="jrPickEmpty" style="display:none;">Aucune tâche à ajouter.</div>
   </div>
 </div>
 
@@ -1573,12 +1629,237 @@ document.querySelectorAll('.tabbtn').forEach(btn => {
     document.querySelectorAll('.tabbtn').forEach(b => b.classList.toggle('active', b === btn));
     document.getElementById('panel-journal').classList.toggle('active', tab === 'journal');
     document.getElementById('panel-taches').classList.toggle('active', tab === 'taches');
+    document.getElementById('panel-journee').classList.toggle('active', tab === 'journee');
     document.getElementById('panel-horaire').classList.toggle('active', tab === 'horaire');
     document.getElementById('panel-archives').classList.toggle('active', tab === 'archives');
     if(tab === 'taches') loadTasks();
+    if(tab === 'journee') loadJournee();
     if(tab === 'horaire') loadHoraire();
   });
 });
+
+/* ================= Journée (planification du jour) ================= */
+let jrOffset = 0;
+let jrItems = [];
+const JR_MIN_OFFSET = -2;
+
+function setJrStatus(text, isError){
+  const el = document.getElementById('jrStatus');
+  el.textContent = text || ' ';
+  el.className = 'status' + (isError ? ' error' : '');
+}
+function jrDate(){
+  const d = new Date();
+  d.setHours(0,0,0,0);
+  d.setDate(d.getDate() + jrOffset);
+  return d;
+}
+function jrLocked(){ return jrOffset <= -3; }
+
+async function loadJournee(){
+  const d = jrDate();
+  document.getElementById('jrDateHead').textContent = formatHeading(d);
+  document.getElementById('jrNavLabel').textContent =
+    jrOffset === 0 ? "Aujourd'hui" : jrOffset === 1 ? 'Demain' : jrOffset === -1 ? 'Hier' :
+    jrOffset === -2 ? 'Avant-hier' : jrOffset > 1 ? ('Dans ' + jrOffset + ' jours') : 'Archivé';
+  document.getElementById('jrPrevBtn').disabled = jrOffset <= JR_MIN_OFFSET;
+  document.getElementById('jrLockedBanner').style.display = jrLocked() ? 'block' : 'none';
+  document.getElementById('jrControls').style.display = jrLocked() ? 'none' : 'block';
+  setJrStatus('Chargement…');
+  try{
+    const res = await apiFetch(`day_plan_items?plan_date=eq.${isoKey(d)}&select=*&order=position.asc`);
+    const rows = await res.json();
+    if(!Array.isArray(rows)) throw new Error('bad');
+    jrItems = rows;
+    // Titres/états des tâches liées
+    const ids = [...new Set(jrItems.map(i => i.task_id).filter(Boolean))];
+    jrTaskMap = {};
+    if(ids.length){
+      const tr = await apiFetch(`tasks?id=in.(${ids.join(',')})&select=id,title,done`);
+      const trows = await tr.json();
+      if(Array.isArray(trows)) trows.forEach(t => jrTaskMap[t.id] = t);
+    }
+    setJrStatus('');
+  }catch(err){
+    console.error(err);
+    jrItems = [];
+    setJrStatus('Impossible de charger — la table day_plan_items existe-t-elle ?', true);
+  }
+  renderJournee();
+}
+let jrTaskMap = {};
+
+function jrSorted(){
+  return [...jrItems].sort((a,b) => {
+    const ta = a.plan_time || '', tb = b.plan_time || '';
+    if(ta && tb && ta !== tb) return ta.localeCompare(tb);
+    if(ta && !tb) return -1;
+    if(!ta && tb) return 1;
+    return (a.position||0) - (b.position||0);
+  });
+}
+function jrItemDone(it){
+  return it.done || (it.task_id && jrTaskMap[it.task_id] && jrTaskMap[it.task_id].done);
+}
+function jrItemTitle(it){
+  return (it.task_id && jrTaskMap[it.task_id]) ? jrTaskMap[it.task_id].title : it.title;
+}
+
+function renderJournee(){
+  const el = document.getElementById('jrList');
+  el.innerHTML = '';
+  const locked = jrLocked();
+  document.getElementById('jrEmpty').style.display = jrItems.length === 0 ? 'block' : 'none';
+  jrSorted().forEach(it => {
+    const done = jrItemDone(it);
+    const row = document.createElement('div');
+    row.className = 'planrow' + (done ? ' done' : '');
+    const check = document.createElement('div');
+    check.className = 'checkcircle' + (done ? ' checked' : '');
+    if(!locked) check.addEventListener('click', () => jrToggle(it, !done));
+    const body = document.createElement('div');
+    body.className = 'planbody';
+    const title = document.createElement('div');
+    title.className = 'plantitle';
+    if(it.plan_time){
+      const tm = document.createElement('span');
+      tm.className = 'plantime';
+      tm.textContent = it.plan_time.slice(0,5).replace(':','h');
+      title.appendChild(tm);
+    }
+    title.appendChild(document.createTextNode(jrItemTitle(it)));
+    body.appendChild(title);
+    if(it.task_id){
+      const src = document.createElement('div');
+      src.className = 'plansrc';
+      src.textContent = 'De mes tâches';
+      body.appendChild(src);
+    }
+    row.appendChild(check);
+    row.appendChild(body);
+    if(it.task_id){
+      const tomato = document.createElement('button');
+      tomato.className = 'tomatobtn';
+      tomato.textContent = '🍅';
+      tomato.title = 'Démarrer un pomodoro';
+      tomato.addEventListener('click', () => openPomodoro({ id: it.task_id, title: jrItemTitle(it) }));
+      row.appendChild(tomato);
+    }
+    if(!locked){
+      const del = document.createElement('button');
+      del.className = 'plandel';
+      del.textContent = '✕';
+      del.title = 'Retirer de la journée';
+      del.addEventListener('click', () => jrRemove(it));
+      row.appendChild(del);
+    }
+    el.appendChild(row);
+  });
+}
+
+async function jrToggle(it, newDone){
+  try{
+    await apiFetch(`day_plan_items?id=eq.${it.id}`, {
+      method:'PATCH', headers:{'Prefer':'return=minimal'}, body: JSON.stringify({ done:newDone })
+    });
+    // Une tâche liée est aussi cochée / décochée dans l'onglet Tâches
+    if(it.task_id){
+      await apiFetch(`tasks?id=eq.${it.task_id}`, {
+        method:'PATCH', headers:{'Prefer':'return=minimal'},
+        body: JSON.stringify({ done:newDone, completed_at: newDone ? new Date().toISOString() : null })
+      });
+    }
+    await loadJournee();
+  }catch(err){
+    console.error(err);
+    setJrStatus('Échec de la mise à jour', true);
+  }
+}
+async function jrRemove(it){
+  try{
+    await apiFetch(`day_plan_items?id=eq.${it.id}`, { method:'DELETE', headers:{'Prefer':'return=minimal'} });
+    await loadJournee();
+  }catch(err){
+    console.error(err);
+    setJrStatus('Échec du retrait', true);
+  }
+}
+function jrNextPosition(){
+  return jrItems.reduce((m,i) => Math.max(m, i.position||0), 0) + 1;
+}
+async function jrAddFree(){
+  const input = document.getElementById('jrNewTitle');
+  const timeEl = document.getElementById('jrNewTime');
+  const title = input.value.trim();
+  if(!title) return;
+  try{
+    const res = await apiFetch('day_plan_items', {
+      method:'POST', headers:{'Prefer':'return=minimal'},
+      body: JSON.stringify({ plan_date: isoKey(jrDate()), title, plan_time: timeEl.value || null, position: jrNextPosition() })
+    });
+    if(res && res.ok === false) throw new Error('add failed');
+    input.value = ''; timeEl.value = '';
+    await loadJournee();
+  }catch(err){
+    console.error(err);
+    setJrStatus("Échec de l'ajout", true);
+  }
+}
+async function jrAddFromTask(t){
+  try{
+    const res = await apiFetch('day_plan_items', {
+      method:'POST', headers:{'Prefer':'return=minimal'},
+      body: JSON.stringify({ plan_date: isoKey(jrDate()), title: t.title, task_id: t.id, position: jrNextPosition() })
+    });
+    if(res && res.ok === false) throw new Error('add failed');
+    await loadJournee();
+    await renderJrPicker();
+  }catch(err){
+    console.error(err);
+    setJrStatus("Échec de l'ajout", true);
+  }
+}
+async function renderJrPicker(){
+  const list = document.getElementById('jrPickList');
+  const empty = document.getElementById('jrPickEmpty');
+  list.textContent = 'Chargement…';
+  let tasks = [];
+  try{
+    tasks = await (await apiFetch('tasks?archived=eq.false&done=eq.false&order=position.asc&select=id,title,due_date')).json();
+    if(!Array.isArray(tasks)) throw new Error('bad');
+  }catch(err){
+    list.textContent = 'Impossible de charger les tâches.';
+    return;
+  }
+  list.innerHTML = '';
+  empty.style.display = tasks.length === 0 ? 'block' : 'none';
+  const planned = new Set(jrItems.map(i => i.task_id).filter(Boolean));
+  tasks.forEach(t => {
+    const isIn = planned.has(t.id);
+    const row = document.createElement('div');
+    row.className = 'pickrow' + (isIn ? ' picked' : '');
+    const label = document.createElement('div');
+    label.style.flex = '1';
+    label.textContent = t.title + (t.due_date ? ' (échéance ' + t.due_date + ')' : '');
+    const mark = document.createElement('span');
+    mark.textContent = isIn ? '✓ ajoutée' : '+';
+    mark.style.color = 'var(--accent)';
+    row.appendChild(label); row.appendChild(mark);
+    if(!isIn) row.addEventListener('click', () => jrAddFromTask(t));
+    list.appendChild(row);
+  });
+}
+document.getElementById('jrPickBtn').addEventListener('click', () => {
+  document.getElementById('jrPickOverlay').style.display = 'flex';
+  renderJrPicker();
+});
+document.getElementById('jrPickClose').addEventListener('click', () => {
+  document.getElementById('jrPickOverlay').style.display = 'none';
+});
+document.getElementById('jrAddBtn').addEventListener('click', jrAddFree);
+document.getElementById('jrNewTitle').addEventListener('keydown', (e) => { if(e.key === 'Enter') jrAddFree(); });
+document.getElementById('jrPrevBtn').addEventListener('click', () => { if(jrOffset > JR_MIN_OFFSET){ jrOffset -= 1; loadJournee(); } });
+document.getElementById('jrNextBtn').addEventListener('click', () => { jrOffset += 1; loadJournee(); });
 
 /* ================= Horaire ================= */
 const DEFAULT_ACTIVITIES = [
@@ -2581,9 +2862,15 @@ async function searchHoraire(kw){
       progRows = pes.map(e => ({ entry_date:e.entry_date, label:(pMap[e.program_id]||'?'), comment:e.comment||'' }));
     }
   }catch(e){}
+  let planRows = [];
+  try{
+    const pr = await (await apiFetch(`day_plan_items?done=eq.true&order=plan_date.desc&limit=1000&select=plan_date,title`)).json();
+    if(Array.isArray(pr)) planRows = pr.map(e => ({ entry_date:e.plan_date, label:e.title, comment:'' }));
+  }catch(e){}
   return entries
     .map(e => ({ entry_date: e.entry_date, label: tplMap[e.template_id] || '?', comment: e.comment || '' }))
     .concat(progRows)
+    .concat(planRows)
     .filter(r => r.label.toLowerCase().includes(kwLower) || r.comment.toLowerCase().includes(kwLower))
     .sort((a,b) => b.entry_date.localeCompare(a.entry_date));
 }
