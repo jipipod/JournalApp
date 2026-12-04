@@ -1675,7 +1675,7 @@ async function loadJournee(){
     const ids = [...new Set(jrItems.map(i => i.task_id).filter(Boolean))];
     jrTaskMap = {};
     if(ids.length){
-      const tr = await apiFetch(`tasks?id=in.(${ids.join(',')})&select=id,title,done`);
+      const tr = await apiFetch(`tasks?id=in.(${ids.join(',')})&select=id,title,done,subtasks`);
       const trows = await tr.json();
       if(Array.isArray(trows)) trows.forEach(t => jrTaskMap[t.id] = t);
     }
@@ -1698,11 +1698,20 @@ function jrSorted(){
     return (a.position||0) - (b.position||0);
   });
 }
+function jrSub(it){
+  if(!it.task_id || it.subtask_index === null || it.subtask_index === undefined) return null;
+  const t = jrTaskMap[it.task_id];
+  return (t && t.subtasks && t.subtasks[it.subtask_index]) || null;
+}
 function jrItemDone(it){
+  const sub = jrSub(it);
+  if(it.subtask_index !== null && it.subtask_index !== undefined) return !!(sub ? sub.done : it.done);
   return it.done || (it.task_id && jrTaskMap[it.task_id] && jrTaskMap[it.task_id].done);
 }
 function jrItemTitle(it){
-  return (it.task_id && jrTaskMap[it.task_id]) ? jrTaskMap[it.task_id].title : it.title;
+  const sub = jrSub(it);
+  if(sub) return sub.text;
+  return (it.task_id && jrTaskMap[it.task_id] && it.subtask_index == null) ? jrTaskMap[it.task_id].title : it.title;
 }
 
 function renderJournee(){
@@ -1732,7 +1741,9 @@ function renderJournee(){
     if(it.task_id){
       const src = document.createElement('div');
       src.className = 'plansrc';
-      src.textContent = 'De mes tâches';
+      const isSub = it.subtask_index !== null && it.subtask_index !== undefined;
+      const parent = jrTaskMap[it.task_id];
+      src.textContent = isSub ? ('Sous-tâche de : ' + (parent ? parent.title : '…')) : 'De mes tâches';
       body.appendChild(src);
     }
     row.appendChild(check);
@@ -1763,7 +1774,17 @@ async function jrToggle(it, newDone){
       method:'PATCH', headers:{'Prefer':'return=minimal'}, body: JSON.stringify({ done:newDone })
     });
     // Une tâche liée est aussi cochée / décochée dans l'onglet Tâches
-    if(it.task_id){
+    if(it.task_id && it.subtask_index !== null && it.subtask_index !== undefined){
+      // Seulement ce point de la sous-tâche, pas la tâche entière
+      const parent = jrTaskMap[it.task_id];
+      if(parent && Array.isArray(parent.subtasks) && parent.subtasks[it.subtask_index]){
+        const list = JSON.parse(JSON.stringify(parent.subtasks));
+        list[it.subtask_index].done = newDone;
+        await apiFetch(`tasks?id=eq.${it.task_id}`, {
+          method:'PATCH', headers:{'Prefer':'return=minimal'}, body: JSON.stringify({ subtasks: list })
+        });
+      }
+    }else if(it.task_id){
       await apiFetch(`tasks?id=eq.${it.task_id}`, {
         method:'PATCH', headers:{'Prefer':'return=minimal'},
         body: JSON.stringify({ done:newDone, completed_at: newDone ? new Date().toISOString() : null })
@@ -1805,11 +1826,14 @@ async function jrAddFree(){
     setJrStatus("Échec de l'ajout", true);
   }
 }
-async function jrAddFromTask(t){
+async function jrAddFromTask(t, subIndex){
   try{
+    const isSub = subIndex !== undefined && subIndex !== null;
+    const row = { plan_date: isoKey(jrDate()), title: isSub ? t.subtasks[subIndex].text : t.title, task_id: t.id, position: jrNextPosition() };
+    if(isSub) row.subtask_index = subIndex;
     const res = await apiFetch('day_plan_items', {
       method:'POST', headers:{'Prefer':'return=minimal'},
-      body: JSON.stringify({ plan_date: isoKey(jrDate()), title: t.title, task_id: t.id, position: jrNextPosition() })
+      body: JSON.stringify(row)
     });
     if(res && res.ok === false) throw new Error('add failed');
     await loadJournee();
@@ -1825,7 +1849,7 @@ async function renderJrPicker(){
   list.textContent = 'Chargement…';
   let tasks = [];
   try{
-    tasks = await (await apiFetch('tasks?archived=eq.false&done=eq.false&order=position.asc&select=id,title,due_date')).json();
+    tasks = await (await apiFetch('tasks?archived=eq.false&done=eq.false&order=position.asc&select=id,title,due_date,subtasks')).json();
     if(!Array.isArray(tasks)) throw new Error('bad');
   }catch(err){
     list.textContent = 'Impossible de charger les tâches.';
@@ -1833,9 +1857,9 @@ async function renderJrPicker(){
   }
   list.innerHTML = '';
   empty.style.display = tasks.length === 0 ? 'block' : 'none';
-  const planned = new Set(jrItems.map(i => i.task_id).filter(Boolean));
+  const planned = new Set(jrItems.filter(i => i.task_id).map(i => i.task_id + ':' + (i.subtask_index == null ? 'all' : i.subtask_index)));
   tasks.forEach(t => {
-    const isIn = planned.has(t.id);
+    const isIn = planned.has(t.id + ':all');
     const row = document.createElement('div');
     row.className = 'pickrow' + (isIn ? ' picked' : '');
     const label = document.createElement('div');
@@ -1847,6 +1871,22 @@ async function renderJrPicker(){
     row.appendChild(label); row.appendChild(mark);
     if(!isIn) row.addEventListener('click', () => jrAddFromTask(t));
     list.appendChild(row);
+    (t.subtasks || []).forEach((st, si) => {
+      if(st.done) return;
+      const subIn = planned.has(t.id + ':' + si);
+      const srow = document.createElement('div');
+      srow.className = 'pickrow' + (subIn ? ' picked' : '');
+      srow.style.marginLeft = '22px';
+      const sl = document.createElement('div');
+      sl.style.flex = '1'; sl.style.fontSize = '14px';
+      sl.textContent = '↳ ' + st.text;
+      const sm = document.createElement('span');
+      sm.textContent = subIn ? '✓ ajouté' : '+';
+      sm.style.color = 'var(--accent)';
+      srow.appendChild(sl); srow.appendChild(sm);
+      if(!subIn) srow.addEventListener('click', () => jrAddFromTask(t, si));
+      list.appendChild(srow);
+    });
   });
 }
 document.getElementById('jrPickBtn').addEventListener('click', () => {
