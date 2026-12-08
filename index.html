@@ -1531,13 +1531,25 @@ async function syncIcloudEventsForCurrentDay(){
   document.getElementById('icloudStatus').textContent = 'synchronisation…';
   try{
     const data = await callIcloudFunction('get-events', { date: entry_date });
-    // iCloud cherche par journée UTC : un rendez-vous de jeudi soir peut ressortir pour vendredi.
-    // On ne garde que ceux dont la date LOCALE est bien celle du jour affiché.
-    const dayEvents = (data.events || []).filter(ev => {
-      if(ev.allDay) return true;
+    const localDay = (ev) => {
       const st = new Date(ev.startISO);
-      return !isNaN(st.getTime()) && isoKey(new Date(st.getFullYear(), st.getMonth(), st.getDate())) === entry_date;
-    });
+      if(isNaN(st.getTime())) return null;
+      return isoKey(new Date(st.getFullYear(), st.getMonth(), st.getDate()));
+    };
+    // iCloud cherche par journée UTC (5 h d'avance) : un rendez-vous de la veille au soir peut ressortir.
+    // On retire seulement ceux dont la date locale est celle de la VEILLE.
+    // (Les événements récurrents gardent la date de départ de la série : on ne les touche pas.)
+    const prevDate = new Date(d); prevDate.setDate(prevDate.getDate() - 1);
+    const prevKey = isoKey(prevDate);
+    let dayEvents = (data.events || []).filter(ev => ev.allDay || localDay(ev) !== prevKey);
+    // À l'inverse, un rendez-vous de ce soir (après 19 h) est rangé par iCloud dans la journée UTC suivante : on le récupère.
+    try{
+      const nextDate = new Date(d); nextDate.setDate(nextDate.getDate() + 1);
+      const data2 = await callIcloudFunction('get-events', { date: isoKey(nextDate) });
+      (data2.events || []).forEach(ev => {
+        if(!ev.allDay && localDay(ev) === entry_date) dayEvents.push(ev);
+      });
+    }catch(e){ console.error(e); }
     applyCalendarEventsToJournal(dayEvents);
     document.getElementById('icloudStatus').textContent = 'synchronisé';
   }catch(err){
