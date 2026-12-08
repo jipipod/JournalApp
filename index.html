@@ -4,7 +4,6 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
 <title>Journal</title>
-<script src="https://accounts.google.com/gsi/client" async defer></script>
 <style>
   :root{
     --paper:#F1EFE8;
@@ -395,16 +394,6 @@
   }
   .archivedtaskrow .t{ text-decoration:line-through; }
 
-  /* ---------- Google Calendar ---------- */
-  .googlesync{
-    display:flex;align-items:center;gap:8px;margin:8px 0 4px;
-  }
-  .googlesync button{
-    border:1px solid var(--rule);background:#fff;border-radius:8px;
-    padding:6px 12px;font-size:12.5px;color:var(--ink);cursor:pointer;font-weight:600;
-  }
-  .googlesync .gstatus{ font-size:11.5px;color:var(--ink-soft); }
-
   .icloudbox{
     margin:6px 0 4px;padding:10px 12px;border:1px solid var(--rule);border-radius:10px;
     background:var(--paper-card);
@@ -490,11 +479,6 @@
 
     <main>
       <div class="datehead" id="dateHead"></div>
-      <div class="googlesync">
-        <button id="syncGoogleBtn">Synchroniser mon horaire (Google)</button>
-        <span class="gstatus" id="googleStatus">Non connecté</span>
-      </div>
-
       <div class="icloudbox collapsed" id="icloudBox">
         <div class="icloud-toggle" id="icloudToggle">
           <span>iCloud (latlec@icloud.com) — <span id="icloudStatus">non connecté</span></span>
@@ -1181,7 +1165,6 @@ async function loadDay(){
   refreshTaskPreview();
   if(!locked) applyRecurringEventsForDay(d, entry_date);
   if(icloudConnected && !locked) syncIcloudEventsForCurrentDay();
-  if(googleAccessToken && !locked) syncGoogleEventsForCurrentDay();
 }
 
 document.getElementById('prevBtn').addEventListener('click', () => { offset -= 1; loadDay(); });
@@ -1364,113 +1347,7 @@ function applyRecurringEventsForDay(d, entry_date){
   applyCalendarEventsToJournal(normalized);
 }
 
-/* ================= Google Calendar ================= */
-const GOOGLE_CLIENT_ID = "192503405171-dk6usfo21n5o2temssbjjhhfs812nua3.apps.googleusercontent.com";
-const GOOGLE_SCOPE = "https://www.googleapis.com/auth/calendar.readonly";
-let googleAccessToken = null;
-let googleTokenClient = null;
-
-function setGoogleStatus(text){
-  document.getElementById('googleStatus').textContent = text;
-}
-
-function initGoogleClient(){
-  if(googleTokenClient) return true;
-  if(!window.google || !google.accounts || !google.accounts.oauth2) return false;
-  googleTokenClient = google.accounts.oauth2.initTokenClient({
-    client_id: GOOGLE_CLIENT_ID,
-    scope: GOOGLE_SCOPE,
-    callback: (resp) => {
-      if(resp && resp.access_token){
-        googleAccessToken = resp.access_token;
-        setGoogleStatus('Connecté');
-        syncGoogleEventsForCurrentDay();
-      } else {
-        setGoogleStatus('Connexion refusée');
-      }
-    }
-  });
-  return true;
-}
-
-document.getElementById('syncGoogleBtn').addEventListener('click', () => {
-  const ready = initGoogleClient();
-  if(!ready){
-    setGoogleStatus("Chargement de Google…");
-    setTimeout(() => document.getElementById('syncGoogleBtn').click(), 800);
-    return;
-  }
-  googleTokenClient.requestAccessToken({ prompt: googleAccessToken ? '' : 'consent' });
-});
-
-async function syncGoogleEventsForCurrentDay(){
-  if(!googleAccessToken) return;
-  if(offset < -2) return; // journée verrouillée, pas de synchro
-  const d = dateForOffset(offset);
-  const dayStart = new Date(d); dayStart.setHours(0,0,0,0);
-  const dayEnd = new Date(d); dayEnd.setHours(23,59,59,999);
-  const params = new URLSearchParams({
-    timeMin: dayStart.toISOString(),
-    timeMax: dayEnd.toISOString(),
-    singleEvents: 'true',
-    orderBy: 'startTime'
-  });
-  setGoogleStatus('Synchronisation…');
-  try{
-    const auth = { headers: { Authorization: 'Bearer ' + googleAccessToken } };
-    // Liste des calendriers du compte (principal + partagés comme « famille »)
-    let calIds = ['primary'];
-    try{
-      const lr = await fetch('https://www.googleapis.com/calendar/v3/users/me/calendarList?minAccessRole=reader', auth);
-      if(lr.status === 401){
-        googleAccessToken = null;
-        setGoogleStatus('Session expirée — reclique pour te reconnecter');
-        return;
-      }
-      if(lr.ok){
-        const ld = await lr.json();
-        const ids = (ld.items || [])
-          .filter(c => c.selected !== false)
-          .map(c => c.id)
-          .filter(id => !/#(holiday|contacts)@group\.v\.calendar\.google\.com$/.test(id));
-        if(ids.length) calIds = ids;
-      }
-    }catch(e){ /* on se rabat sur le calendrier principal */ }
-
-    let items = [];
-    let okCount = 0;
-    for(const id of calIds){
-      const res = await fetch(`https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(id)}/events?${params.toString()}`, auth);
-      if(res.status === 401){
-        googleAccessToken = null;
-        setGoogleStatus('Session expirée — reclique pour te reconnecter');
-        return;
-      }
-      if(!res.ok) continue;
-      okCount++;
-      const data = await res.json();
-      items = items.concat(data.items || []);
-    }
-    if(okCount === 0) throw new Error('Erreur Google Calendar');
-    applyGoogleEventsToJournal(items);
-    const nTimed = items.filter(ev => ev.start && ev.start.dateTime).length;
-    setGoogleStatus(`Connecté — ${okCount} calendrier${okCount>1?'s':''}, ${items.length} événement${items.length>1?'s':''} (${nTimed} avec heure)`);
-  }catch(err){
-    console.error(err);
-    setGoogleStatus('Échec de la synchro');
-  }
-}
-
-function applyGoogleEventsToJournal(events){
-  const timed = events
-    .filter(ev => ev.start && ev.start.dateTime)
-    .map(ev => ({ summary: ev.summary || '(sans titre)', startISO: ev.start.dateTime, allDay:false }));
-  const allDay = events
-    .filter(ev => ev.start && ev.start.date && !ev.start.dateTime)
-    .map(ev => ({ summary: ev.summary || '(sans titre)', startISO: ev.start.date, allDay:true }));
-  applyCalendarEventsToJournal([...timed, ...allDay]);
-}
-
+/* ================= Application des événements au journal ================= */
 function applyCalendarEventsToJournal(events){
   const buckets = { am:[], pm:[], soiree:[] };
   const allDayLines = [];
