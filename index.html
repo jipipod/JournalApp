@@ -1384,19 +1384,33 @@ function applyCalendarEventsToJournal(events){
         changed = true;
       }
     });
-    // Remet les lignes commençant par une heure en ordre chronologique
-    // (les autres lignes gardent leur place)
+    // 1) Retire les doublons : même heure et même titre, ou titre « plus précis »
+    //    (ex. « 08:00 Encadrement JP » et « 08:00 Encadrement JP - Marc » : on garde la version précise)
+    // 2) Remet les lignes commençant par une heure en ordre chronologique
+    //    (les autres lignes gardent leur place)
     const lines = el.value.split('\n');
     const timeRe = /^\s*(\d{1,2})[:h](\d{2})(?!\d)/;
-    const slots = [], items = [];
+    const normTitle = (ln) => ln.replace(timeRe, '').replace(/\(jusqu'à[^)]*\)/i, '').replace(/\s+/g, ' ').trim().toLowerCase();
+    const entries = [];
     lines.forEach((ln, i) => {
       const m = ln.match(timeRe);
-      if(m){ slots.push(i); items.push({ ln, mins: parseInt(m[1],10)*60 + parseInt(m[2],10) }); }
+      if(m) entries.push({ i, ln, mins: parseInt(m[1],10)*60 + parseInt(m[2],10), t: normTitle(ln), drop:false });
     });
-    items.sort((x, y) => x.mins - y.mins); // tri stable
-    const sorted = lines.slice();
-    slots.forEach((pos, k) => { sorted[pos] = items[k].ln; });
-    const newVal = sorted.join('\n');
+    entries.forEach((x, xi) => {
+      entries.forEach((y, yi) => {
+        if(xi === yi || x.drop || y.drop || x.mins !== y.mins || !x.t || !y.t) return;
+        if(x.t === y.t){ if(yi > xi) y.drop = true; }
+        else if(x.t.includes(y.t)) y.drop = true;
+        else if(y.t.includes(x.t)) x.drop = true;
+      });
+    });
+    const kept = entries.filter(x => !x.drop);
+    const slots = kept.map(x => x.i);
+    const sortedKept = kept.slice().sort((x, y) => x.mins - y.mins); // tri stable
+    const out = lines.slice();
+    slots.forEach((pos, k) => { out[pos] = sortedKept[k].ln; });
+    const dropIdx = new Set(entries.filter(x => x.drop).map(x => x.i));
+    const newVal = out.filter((_, i) => !dropIdx.has(i)).join('\n');
     if(newVal !== el.value){ el.value = newVal; changed = true; }
   });
   if(changed){
