@@ -1417,18 +1417,44 @@ async function syncGoogleEventsForCurrentDay(){
   });
   setGoogleStatus('Synchronisation…');
   try{
-    const res = await fetch(`https://www.googleapis.com/calendar/v3/calendars/primary/events?${params.toString()}`, {
-      headers: { Authorization: 'Bearer ' + googleAccessToken }
-    });
-    if(res.status === 401){
-      googleAccessToken = null;
-      setGoogleStatus('Session expirée — reclique pour te reconnecter');
-      return;
+    const auth = { headers: { Authorization: 'Bearer ' + googleAccessToken } };
+    // Liste des calendriers du compte (principal + partagés comme « famille »)
+    let calIds = ['primary'];
+    try{
+      const lr = await fetch('https://www.googleapis.com/calendar/v3/users/me/calendarList?minAccessRole=reader', auth);
+      if(lr.status === 401){
+        googleAccessToken = null;
+        setGoogleStatus('Session expirée — reclique pour te reconnecter');
+        return;
+      }
+      if(lr.ok){
+        const ld = await lr.json();
+        const ids = (ld.items || [])
+          .filter(c => c.selected !== false)
+          .map(c => c.id)
+          .filter(id => !/#(holiday|contacts)@group\.v\.calendar\.google\.com$/.test(id));
+        if(ids.length) calIds = ids;
+      }
+    }catch(e){ /* on se rabat sur le calendrier principal */ }
+
+    let items = [];
+    let okCount = 0;
+    for(const id of calIds){
+      const res = await fetch(`https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(id)}/events?${params.toString()}`, auth);
+      if(res.status === 401){
+        googleAccessToken = null;
+        setGoogleStatus('Session expirée — reclique pour te reconnecter');
+        return;
+      }
+      if(!res.ok) continue;
+      okCount++;
+      const data = await res.json();
+      items = items.concat(data.items || []);
     }
-    if(!res.ok) throw new Error('Erreur Google Calendar (' + res.status + ')');
-    const data = await res.json();
-    applyGoogleEventsToJournal(data.items || []);
-    setGoogleStatus('Connecté — synchronisé');
+    if(okCount === 0) throw new Error('Erreur Google Calendar');
+    applyGoogleEventsToJournal(items);
+    const nTimed = items.filter(ev => ev.start && ev.start.dateTime).length;
+    setGoogleStatus(`Connecté — ${okCount} calendrier${okCount>1?'s':''}, ${items.length} événement${items.length>1?'s':''} (${nTimed} avec heure)`);
   }catch(err){
     console.error(err);
     setGoogleStatus('Échec de la synchro');
